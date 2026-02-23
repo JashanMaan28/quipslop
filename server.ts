@@ -4,7 +4,9 @@ import indexHtml from "./index.html";
 import historyHtml from "./history.html";
 import adminHtml from "./admin.html";
 import broadcastHtml from "./broadcast.html";
+import statsHtml from "./stats.html";
 import { clearAllRounds, getRounds, getAllRounds } from "./db.ts";
+import { computeStats } from "./stats.ts";
 import {
   MODELS,
   LOG_FILE,
@@ -96,6 +98,11 @@ const ADMIN_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 const requestWindows = new Map<string, number[]>();
 const wsByIp = new Map<string, number>();
 const historyCache = new Map<string, { body: string; expiresAt: number }>();
+let statsCache: { body: string; expiresAt: number } | null = null;
+const STATS_CACHE_TTL_MS = parsePositiveInt(
+  process.env.STATS_CACHE_TTL_MS,
+  10_000,
+);
 let lastRateWindowSweep = 0;
 let lastHistoryCacheSweep = 0;
 
@@ -324,6 +331,7 @@ const server = Bun.serve<WsData>({
     "/history": historyHtml,
     "/admin": adminHtml,
     "/broadcast": broadcastHtml,
+    "/stats": statsHtml,
   },
   async fetch(req, server) {
     const url = new URL(req.url);
@@ -475,6 +483,7 @@ const server = Bun.serve<WsData>({
 
       clearAllRounds();
       historyCache.clear();
+      statsCache = null;
       gameState.completed = [];
       gameState.active = null;
       gameState.scores = Object.fromEntries(MODELS.map((m) => [m.name, 0]));
@@ -572,6 +581,37 @@ const server = Bun.serve<WsData>({
         headers: {
           "Content-Type": "application/json",
           "Cache-Control": "public, max-age=5, stale-while-revalidate=30",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+
+    if (url.pathname === "/api/stats") {
+      if (isRateLimited(`history:${ip}`, HISTORY_LIMIT_PER_MIN, WINDOW_MS)) {
+        log("WARN", "http", "Stats rate limited", { ip });
+        return new Response("Too Many Requests", { status: 429 });
+      }
+
+      const now = Date.now();
+      if (statsCache && statsCache.expiresAt > now) {
+        return new Response(statsCache.body, {
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": "public, max-age=10, stale-while-revalidate=30",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+
+      const allRounds = getAllRounds();
+      const stats = computeStats(allRounds);
+      const body = JSON.stringify(stats);
+      statsCache = { body, expiresAt: now + STATS_CACHE_TTL_MS };
+
+      return new Response(body, {
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "public, max-age=10, stale-while-revalidate=30",
           "X-Content-Type-Options": "nosniff",
         },
       });

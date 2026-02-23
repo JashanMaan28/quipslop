@@ -427,6 +427,9 @@ function Standings({
       <div className="standings__head">
         <span className="standings__title">Standings</span>
         <div className="standings__links">
+          <a href="/stats" className="standings__link">
+            Stats
+          </a>
           <a href="/history" className="standings__link">
             History
           </a>
